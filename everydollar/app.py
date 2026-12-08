@@ -1,5 +1,7 @@
 """EveryDollar-style budget app for Home Assistant (Flask + MariaDB)."""
 import calendar
+import csv
+import io
 import datetime as dt
 import json
 import os
@@ -7,7 +9,7 @@ import re
 import time
 from decimal import Decimal, InvalidOperation
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, Response, jsonify, request, send_from_directory
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__, static_folder=None)
@@ -371,6 +373,28 @@ def add_transaction():
     return jsonify({"id": tid})
 
 
+@app.put("/api/transactions/<int:tid>")
+def edit_transaction(tid):
+    d = request.get_json(force=True, silent=True) or {}
+    if not q("SELECT id FROM transactions WHERE id=%s", (tid,)):
+        return err("unknown transaction", 404)
+    try:
+        date = dt.date.fromisoformat(d.get("tx_date", ""))
+        amt = money(d.get("amount"))
+        cid = int(d.get("category_id"))
+    except (ValueError, TypeError):
+        return err("date, amount and category are required")
+    if amt == 0:
+        return err("amount can't be zero")
+    if not q("SELECT id FROM categories WHERE id=%s", (cid,)):
+        return err("unknown category")
+    w(
+        "UPDATE transactions SET tx_date=%s, amount=%s, merchant=%s, note=%s, category_id=%s WHERE id=%s",
+        (date.isoformat(), str(amt), (d.get("merchant") or "").strip()[:120], (d.get("note") or "").strip()[:255], cid, tid),
+    )
+    return jsonify({"ok": True})
+
+
 @app.delete("/api/transactions/<int:tid>")
 def del_transaction(tid):
     w("DELETE FROM transactions WHERE id=%s", (tid,))
@@ -480,6 +504,31 @@ def reports():
                 spent = num(r["total"])
         trend.append({"month": m, "income": inc, "spent": spent})
     return jsonify({"by_category": by_cat, "trend": trend})
+
+
+@app.get("/api/export.csv")
+def export_csv():
+    month = request.args.get("month", "")
+    try:
+        start, end = parse_month(month)
+    except ValueError as e:
+        return err(str(e))
+    rows = q(
+        """SELECT t.tx_date, t.amount, t.merchant, c.grp, c.name AS category, t.note
+           FROM transactions t JOIN categories c ON c.id = t.category_id
+           WHERE t.tx_date >= %s AND t.tx_date < %s ORDER BY t.tx_date, t.id""",
+        (start, end),
+    )
+    buf = io.StringIO()
+    out = csv.writer(buf)
+    out.writerow(["date", "amount", "merchant", "group", "category", "note"])
+    for r in rows:
+        out.writerow([ds(r["tx_date"]), f'{num(r["amount"]):.2f}', r["merchant"], r["grp"], r["category"], r["note"]])
+    return Response(
+        buf.getvalue(),
+        mimetype="text/csv",
+        headers={"Content-Disposition": f"attachment; filename=budget-{month}.csv"},
+    )
 
 
 def start():

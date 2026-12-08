@@ -128,6 +128,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const money = n => (n < 0 ? '-' : '') + '$' + Math.abs(n).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const MN = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); };
+let editingTx = null, txCache = [];
 const state = { month: today().slice(0,7), tab: 'budget', edit: false, cats: [] };
 
 async function api(path, method = 'GET', body) {
@@ -199,11 +200,12 @@ function amtHtml(r) {
 
 async function renderTx() {
   const rows = await api('transactions?month=' + state.month);
+  txCache = rows;
   if (!rows.length) { $('#view').innerHTML = '<div class="card empty">No transactions this month.<br>Tap “+ Transaction” to add one.</div>'; return; }
   let h = '<div class="card">', last = '';
   for (const r of rows) {
     if (r.tx_date !== last) { last = r.tx_date; const d = new Date(r.tx_date + 'T00:00'); h += `<div class="dhead">${d.toLocaleDateString(undefined, {weekday:'short', month:'short', day:'numeric'})}</div>`; }
-    h += `<div class="tx"><div class="l"><b>${esc(r.merchant || r.category)}</b><small>${esc(r.category)}${r.kind === 'expense' && r.amount < 0 ? ' · refund' : ''}${r.note ? ' · ' + esc(r.note) : ''}</small></div>
+    h += `<div class="tx" data-act="edittx" data-id="${r.id}" style="cursor:pointer"><div class="l"><b>${esc(r.merchant || r.category)}</b><small>${esc(r.category)}${r.kind === 'expense' && r.amount < 0 ? ' · refund' : ''}${r.note ? ' · ' + esc(r.note) : ''}</small></div>
       <div style="display:flex;align-items:center;gap:4px">${amtHtml(r)}<button class="del" data-act="deltx" data-id="${r.id}">×</button></div></div>`;
   }
   $('#view').innerHTML = h + '</div>';
@@ -238,13 +240,17 @@ async function renderRep() {
   h += `<div class="card"><div class="ghead"><span>Last 6 months</span></div><div class="trend">` + r.trend.map(x =>
     `<div class="m"><div class="pair"><i style="height:${x.income / tm * 100}%;background:var(--accent)" title="Income ${money(x.income)}"></i><i style="height:${x.spent / tm * 100}%;background:var(--red)" title="Spent ${money(x.spent)}"></i></div><small>${MN[+x.month.slice(5)-1].slice(0,3)}</small></div>`).join('') +
     `</div><div class="legend"><span><b style="background:var(--accent)"></b>Income</span><span><b style="background:var(--red)"></b>Spent</span></div></div>`;
+  h += `<div style="text-align:center"><a class="btn" href="api/export.csv?month=${state.month}" download>Export ${MN[+state.month.slice(5)-1]} as CSV</a></div>`;
   $('#view').innerHTML = h;
 }
 
-function openTx(cat) {
+function openTx(cat, tx) {
+  editingTx = tx ? tx.id : null;
+  document.querySelector('#txDlg h3').textContent = tx ? 'Edit transaction' : 'New transaction';
   $('#txDate').value = (state.month === today().slice(0,7)) ? today() : state.month + '-01';
   $('#txAmt').value = ''; $('#txMer').value = ''; $('#txNote').value = ''; $('#txRefund').checked = false;
-  $('#txCat').innerHTML = catOptions(cat);
+  $('#txCat').innerHTML = catOptions(tx ? tx.category_id : cat);
+  if (tx) { $('#txDate').value = tx.tx_date; $('#txAmt').value = Math.abs(tx.amount); $('#txMer').value = tx.merchant; $('#txNote').value = tx.note; $('#txRefund').checked = (tx.kind === 'income') ? tx.amount < 0 : tx.amount < 0; }
   $('#txDlg').showModal(); $('#txAmt').focus();
 }
 function openCat(grp, kind) {
@@ -259,6 +265,7 @@ document.addEventListener('click', e => {
   const a = el.dataset.act, id = el.dataset.id;
   guard(async () => {
     if (a === 'addtx') openTx(el.dataset.cat);
+    else if (a === 'edittx') { const t = txCache.find(x => String(x.id) === id); if (t) openTx(null, t); }
     else if (a === 'addcat') openCat(el.dataset.grp, el.dataset.kind);
     else if (a === 'rencat') { const n = prompt('Rename category', el.dataset.name); if (n && n.trim() && n.trim() !== el.dataset.name) { await api('categories/' + id, 'PUT', {name: n.trim()}); render(); } }
     else if (a === 'rengrp') { const n = prompt('Rename group', el.dataset.grp); if (n && n.trim() && n.trim() !== el.dataset.grp) { await api('groups', 'PUT', {old: el.dataset.grp, new: n.trim()}); render(); } }
@@ -270,7 +277,7 @@ document.addEventListener('click', e => {
       await api('recurring', 'POST', {name: $('#rName').value, category_id: $('#rCat').value, amount: $('#rAmt').value, day_of_month: $('#rDay').value});
       render();
     }
-    else if (a === 'applyrec') { const r = await api('recurring/apply', 'POST', {month: state.month}); toast(r.added + ' added'); }
+    else if (a === 'applyrec') { const r = await api('recurring/apply', 'POST', {month: state.month}); toast(r.added + ' added'); render(); }
   });
 });
 
@@ -286,8 +293,8 @@ $('#txForm').addEventListener('submit', e => {
     let amt = parseFloat($('#txAmt').value);
     if (isNaN(amt)) throw new Error('Enter an amount');
     if ($('#txRefund').checked) amt = -Math.abs(amt);
-    await api('transactions', 'POST', {tx_date: $('#txDate').value, amount: amt, merchant: $('#txMer').value, note: $('#txNote').value, category_id: $('#txCat').value});
-    toast('Saved');
+    await api(editingTx ? 'transactions/' + editingTx : 'transactions', editingTx ? 'PUT' : 'POST', {tx_date: $('#txDate').value, amount: amt, merchant: $('#txMer').value, note: $('#txNote').value, category_id: $('#txCat').value});
+    toast('Saved'); editingTx = null;
     const m = $('#txDate').value.slice(0, 7); if (m) state.month = m;
     render();
   });

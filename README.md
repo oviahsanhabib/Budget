@@ -5,7 +5,7 @@ Zero-based monthly budget and expense tracker for Home Assistant, stored in Mari
 ## Install
 1. Install and configure the **MariaDB** add-on with a `budget` database and a `budget` user.
 2. Home Assistant: Settings -> Add-ons -> Add-on Store -> ⋮ (top right) -> **Repositories**.
-3. Add `https://github.com/oviahsanhabib/Budget-EveryDollar-style` and click Add.
+3. Add `https://github.com/oviahsanhabib/Budget` and click Add.
 4. Reload the store, open **Budget (EveryDollar style)**, click **Install**.
 5. In Configuration set `db_password` (the `budget` MariaDB user's password), Save, **Start**, enable **Show in sidebar**.
 
