@@ -527,7 +527,14 @@ def reports():
     inc, spent = cur["income"], cur["spent"]
     summary = {"income": inc, "spent": spent, "net": round(inc - spent, 2), "planned": planned,
                "saved_pct": round((inc - spent) / inc * 100) if inc > 0 else 0}
-    return jsonify({"by_category": by_cat, "trend": trend, "summary": summary, "pva": pva, "daily": series})
+    return jsonify({"by_category": by_cat, "trend": trend, "summary": summary, "pva": pva, "daily": series,
+                    "merchants": [{"merchant": r["merchant"], "total": num(r["total"]), "n": int(r["n"])} for r in q(
+                        """SELECT t.merchant, SUM(t.amount) AS total, COUNT(*) AS n FROM transactions t JOIN categories c ON c.id=t.category_id
+                           WHERE c.kind='expense' AND t.merchant<>'' AND t.tx_date >= %s AND t.tx_date < %s
+                           GROUP BY t.merchant ORDER BY total DESC LIMIT 6""", (start, end))],
+                    "weekday": (lambda m: [m.get(i, 0.0) for i in range(1, 8)])({int(r["d"]): num(r["total"]) for r in q(
+                        """SELECT DAYOFWEEK(t.tx_date) AS d, SUM(t.amount) AS total FROM transactions t JOIN categories c ON c.id=t.category_id
+                           WHERE c.kind='expense' AND t.tx_date >= %s AND t.tx_date < %s GROUP BY DAYOFWEEK(t.tx_date)""", (start, end))})})
 
 
 @app.get("/api/history")
