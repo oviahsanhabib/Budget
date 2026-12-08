@@ -13,3 +13,6 @@ Zero-based monthly budget and expense tracker for Home Assistant, stored in Mari
 Bump `version` in `everydollar/config.yaml` and push. Home Assistant shows an Update button.
 
 Tables and default categories are created on first start (see `everydollar/schema.sql`).
+
+## Features
+Monthly zero-based plan with pace card, collapsible groups, transaction edit, recurring items, reports (planned vs actual, 12-month category history), CSV import with duplicate detection, CSV export.

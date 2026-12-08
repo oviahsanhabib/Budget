@@ -503,7 +503,95 @@ def reports():
             else:
                 spent = num(r["total"])
         trend.append({"month": m, "income": inc, "spent": spent})
-    return jsonify({"by_category": by_cat, "trend": trend})
+    cur = trend[-1]
+    planned = num(q(
+        """SELECT COALESCE(SUM(b.planned),0) AS t FROM budget_items b JOIN categories c ON c.id=b.category_id
+           WHERE b.month_key=%s AND c.kind='expense'""", (month,))[0]["t"])
+    pva = []
+    for r in q(
+        """SELECT c.id, c.name, c.grp, COALESCE(b.planned,0) AS planned,
+                  COALESCE((SELECT SUM(t.amount) FROM transactions t WHERE t.category_id=c.id
+                            AND t.tx_date >= %s AND t.tx_date < %s),0) AS actual
+           FROM categories c LEFT JOIN budget_items b ON b.category_id=c.id AND b.month_key=%s
+           WHERE c.kind='expense' ORDER BY c.sort_order, c.id""", (start, end, month)):
+        if num(r["planned"]) or num(r["actual"]):
+            pva.append({"id": r["id"], "name": r["name"], "grp": r["grp"], "planned": num(r["planned"]), "actual": num(r["actual"])})
+    daily = {int(r["d"]): num(r["total"]) for r in q(
+        """SELECT DAY(t.tx_date) AS d, SUM(t.amount) AS total FROM transactions t JOIN categories c ON c.id=t.category_id
+           WHERE c.kind='expense' AND t.tx_date >= %s AND t.tx_date < %s GROUP BY DAY(t.tx_date)""", (start, end))}
+    dim = calendar.monthrange(int(month[:4]), int(month[5:]))[1]
+    cum, series = 0.0, []
+    for d in range(1, dim + 1):
+        cum += daily.get(d, 0)
+        series.append(round(cum, 2))
+    inc, spent = cur["income"], cur["spent"]
+    summary = {"income": inc, "spent": spent, "net": round(inc - spent, 2), "planned": planned,
+               "saved_pct": round((inc - spent) / inc * 100) if inc > 0 else 0}
+    return jsonify({"by_category": by_cat, "trend": trend, "summary": summary, "pva": pva, "daily": series})
+
+
+@app.get("/api/history")
+def history():
+    month = request.args.get("month", "")
+    try:
+        parse_month(month)
+        cid = int(request.args.get("category_id"))
+    except (ValueError, TypeError):
+        return err("month and category_id are required")
+    cat = q("SELECT name, kind FROM categories WHERE id=%s", (cid,))
+    if not cat:
+        return err("unknown category", 404)
+    months, m = [], month
+    for _ in range(12):
+        months.append(m)
+        m = prev_month(m)
+    out = []
+    for m in reversed(months):
+        s, e = parse_month(m)
+        act = q("SELECT COALESCE(SUM(amount),0) AS t FROM transactions WHERE category_id=%s AND tx_date>=%s AND tx_date<%s", (cid, s, e))[0]["t"]
+        pl = q("SELECT planned FROM budget_items WHERE month_key=%s AND category_id=%s", (m, cid))
+        out.append({"month": m, "actual": num(act), "planned": num(pl[0]["planned"]) if pl else 0})
+    return jsonify({"name": cat[0]["name"], "kind": cat[0]["kind"], "months": out})
+
+
+# ---------- CSV import ----------
+@app.post("/api/import/preview")
+def import_preview():
+    rows = (request.get_json(force=True, silent=True) or {}).get("rows") or []
+    out = []
+    for r in rows[:1000]:
+        try:
+            date = dt.date.fromisoformat(r.get("date", ""))
+            amt = money(r.get("amount"))
+        except (ValueError, TypeError):
+            continue
+        merchant = (r.get("merchant") or "").strip()[:120]
+        dup = bool(q("SELECT id FROM transactions WHERE tx_date=%s AND ABS(amount)=%s LIMIT 1", (date.isoformat(), str(abs(amt)))))
+        cat = q("SELECT category_id FROM transactions WHERE LOWER(merchant)=LOWER(%s) ORDER BY id DESC LIMIT 1", (merchant,)) if merchant else []
+        out.append({"date": date.isoformat(), "merchant": merchant, "amount": float(amt), "dup": dup,
+                    "category_id": cat[0]["category_id"] if cat else None})
+    return jsonify({"rows": out})
+
+
+@app.post("/api/import/commit")
+def import_commit():
+    rows = (request.get_json(force=True, silent=True) or {}).get("rows") or []
+    kinds = {r["id"]: r["kind"] for r in q("SELECT id, kind FROM categories")}
+    n = 0
+    for r in rows[:1000]:
+        try:
+            date = dt.date.fromisoformat(r.get("date", ""))
+            amt = money(r.get("amount"))
+            cid = int(r.get("category_id"))
+        except (ValueError, TypeError):
+            continue
+        if cid not in kinds or amt == 0:
+            continue
+        stored = amt if kinds[cid] == "income" else -amt  # file: purchases negative, deposits positive
+        w("INSERT INTO transactions (tx_date, amount, merchant, note, category_id) VALUES (%s,%s,%s,%s,%s)",
+          (date.isoformat(), str(stored), (r.get("merchant") or "").strip()[:120], "imported", cid))
+        n += 1
+    return jsonify({"imported": n})
 
 
 @app.get("/api/export.csv")
